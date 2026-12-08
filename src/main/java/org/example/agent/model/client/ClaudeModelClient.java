@@ -28,7 +28,12 @@ public class ClaudeModelClient implements ModelClient {
 
     public ClaudeModelClient() {
         this(
-                AnthropicOkHttpClient.fromEnv(),
+                AnthropicOkHttpClient.builder()
+                        // 从环境变量 ANTHROPIC_API_KEY 读取密钥
+                        .fromEnv()
+                        // 关闭 SDK 自动重试，由 Agent 统一管理
+                        .maxRetries(0)
+                        .build(),
                 "claude-sonnet-4-5"
         );
     }

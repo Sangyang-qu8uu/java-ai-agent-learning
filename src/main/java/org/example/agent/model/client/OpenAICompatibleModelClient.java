@@ -2,10 +2,14 @@ package org.example.agent.model.client;
 
 import com.openai.client.OpenAIClient;
 import com.openai.core.JsonValue;
+import com.openai.errors.OpenAIIoException;
+import com.openai.errors.OpenAIRetryableException;
+import com.openai.errors.OpenAIServiceException;
 import com.openai.models.ChatModel;
 import com.openai.models.FunctionDefinition;
 import com.openai.models.FunctionParameters;
 import com.openai.models.chat.completions.*;
+import org.example.agent.exception.ModelCallException;
 import org.example.agent.model.*;
 
 import java.util.ArrayList;
@@ -140,10 +144,23 @@ public class OpenAICompatibleModelClient implements ModelClient {
             );
         }
 
-        // 请求模型
-        var completion = client.chat()
-                .completions()
-                .create(builder.build());
+        // 请求模型，并统一处理 SDK 异常
+        final ChatCompletion completion;
+
+        try {
+            completion = client.chat()
+                    .completions()
+                    .create(builder.build());
+
+        } catch (Exception e) {
+
+            // 将 SDK 异常转换为统一模型异常
+            throw new ModelCallException(
+                    "模型调用失败：" + modelName,
+                    isRetryable(e),
+                    e
+            );
+        }
 
         if (completion.choices().isEmpty()) {
             throw new IllegalStateException("模型没有返回有效结果");
@@ -169,6 +186,39 @@ public class OpenAICompatibleModelClient implements ModelClient {
                 assistant.content().orElse(""),
                 toolCalls
         );
+    }
+
+    /**
+     * 判断模型调用异常是否允许重试。
+     * @param exception SDK 抛出的异常
+     * @return true 表示允许重试
+     */
+    private boolean isRetryable(Exception exception) {
+
+        // 网络 I/O 异常，通常可以重试
+        if (exception instanceof OpenAIIoException
+                || exception instanceof OpenAIRetryableException) {
+            return true;
+        }
+
+        // HTTP 异常，根据状态码判断
+        if (exception instanceof OpenAIServiceException serviceException) {
+
+            final int statusCode = serviceException.statusCode();
+
+            // 超时、冲突、限流和服务器错误允许重试
+            // 408：请求超时，可以尝试重新请求。
+            // 409：请求冲突，部分场景可以重试，但并非所有 409 都适合重试。
+            // 429：请求过于频繁，可以等待一段时间再请求。
+            // 500~599：服务器错误，通常可以尝试重试。
+            return statusCode == 408
+                    || statusCode == 409
+                    || statusCode == 429
+                    || (statusCode >= 500 && statusCode <= 599);
+        }
+
+        // 其他异常默认不重试
+        return false;
     }
 
     @Override

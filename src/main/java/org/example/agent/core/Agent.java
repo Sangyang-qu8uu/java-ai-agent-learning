@@ -1,15 +1,20 @@
 
 package org.example.agent.core;
 
+import org.example.agent.exception.ModelCallException;
 import org.example.agent.memory.ChatMemory;
 import org.example.agent.memory.SummaryMemory;
 import org.example.agent.model.*;
 import org.example.agent.tool.ToolExecutor;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ThreadLocalRandom;
 
 /**
  * Copyright (c) 2025 Your Company, Inc. All rights reserved.
@@ -21,13 +26,46 @@ import java.util.Objects;
  */
 public class Agent {
 
-    private static final int MAX_TOOL_ROUNDS = 5;
+    // 创建日志对象
+    private static final Logger log = LoggerFactory.getLogger(Agent.class);
 
+    /**
+     * Agent Loop 最大执行轮数
+     */
+    private static final int MAX_TOOL_ROUNDS = 5;
+    /**
+     * 最大重试次数。
+     * 不包含首次调用，3 表示最多调用模型 4 次。
+     */
+    private static final int MAX_RETRIES = 3;
+
+    /**
+     * 指数退避基础等待时间，单位：毫秒。
+     */
+    private static final long BASE_DELAY_MS = 1000;
+
+    /**
+     * 单次重试最大等待时间，单位：毫秒。
+     */
+    private static final long MAX_DELAY_MS = 30000;
+
+    // 模型客户端
     private final ModelClient modelClient;
+
+    // 工具执行器
     private final ToolExecutor toolExecutor;
+
+    // 对话记忆
     private final ChatMemory chatMemory;
+
+    // 摘要记忆
     private final SummaryMemory summaryMemory;
 
+    /**
+     * 会话级锁，保证同一用户的同一会话串行执行。
+     */
+    private final ConcurrentHashMap<String, Object> conversationLocks =
+            new ConcurrentHashMap<>();
     /**
      * 普通对话模式。
      *
@@ -79,6 +117,94 @@ public class Agent {
         this.summaryMemory = Objects.requireNonNull(summaryMemory, "summaryMemory 不能为空");
     }
 
+
+    /**
+     * 根据历史聊天记录生成新的摘要。
+     *
+     * @param messages 本次需要总结的历史消息
+     * @param oldSummary 之前保存的历史摘要
+     * @return 合并后的新摘要
+     */
+    private String generateSummary(
+            List<ModelMessage> messages,
+            String oldSummary) {
+
+        if (messages == null || messages.isEmpty()) {
+            return oldSummary;
+        }
+
+        String summaryPrompt =
+                "你是一名专业的对话摘要助手。\n" +
+                        "请根据历史摘要和新增聊天记录，生成一份完整的新摘要。\n" +
+                        "要求：\n" +
+                        "1. 保留用户长期目标和重要偏好。\n" +
+                        "2. 保留重要事实和未完成的任务。\n" +
+                        "3. 将旧摘要和新增聊天记录合并，不能丢失旧摘要中的重要信息。\n" +
+                        "4. 删除无关的闲聊内容。\n" +
+                        "5. 不要编造不存在的信息。\n" +
+                        "6. 使用简洁、清晰的语言输出。\n\n" +
+                        "历史摘要：\n" +
+                        (oldSummary == null ? "暂无" : oldSummary);
+
+        ModelRequest request = new ModelRequest(
+                summaryPrompt,
+                messages,
+                Collections.emptyList()
+        );
+
+        ModelResponse response = chatWithRetry(request);
+
+        if (response == null
+                || response.getContent() == null
+                || response.getContent().trim().isEmpty()) {
+            throw new IllegalStateException("大模型生成摘要失败，返回内容为空");
+        }
+
+        return response.getContent().trim();
+    }
+
+
+
+    /**
+     * 检查历史消息并按需生成摘要。
+     *
+     * @param userId 用户 ID
+     * @param conversationId 会话 ID
+     */
+    private void summarizeIfNecessary(String userId, String conversationId) {
+
+        // 1. 获取需要生成摘要的旧消息
+        List<ModelMessage> oldMessages =
+                chatMemory.getOldMessages(userId, conversationId, 10);
+
+        // 没有旧消息，不需要生成摘要
+        if (oldMessages.isEmpty()) {
+            return;
+        }
+
+        // 2. 获取之前已经保存的摘要
+        String oldSummary =
+                summaryMemory.getSummary(userId, conversationId);
+
+        // 3. 将旧摘要和本次旧消息合并，避免覆盖历史信息
+        String newSummary = generateSummary(oldMessages, oldSummary);
+
+        // 4. 先保存新摘要
+        summaryMemory.saveSummary(userId, conversationId, newSummary);
+
+        // 5. 确认摘要保存成功后，再裁剪旧消息
+        List<ModelMessage> history =
+                chatMemory.getMessages(userId, conversationId);
+
+        int removeCount = oldMessages.size();
+
+        List<ModelMessage> remainingMessages = new ArrayList<>(
+                history.subList(removeCount, history.size())
+        );
+
+        chatMemory.saveMessages(userId, conversationId, remainingMessages);
+    }
+
     /**
      * 执行单次用户任务，不保存聊天记忆。
      *
@@ -98,39 +224,160 @@ public class Agent {
      * @return 最终模型回答
      */
     public String run(String userId, String conversationId, String message) {
+        // 根据用户 ID 和会话 ID 获取对应锁
+        String lockKey = userId + ":" + conversationId;
 
-        // 1. 获取完整历史记录
-        List<ModelMessage> history =
-                chatMemory.getMessages(userId, conversationId);
-
-        // 2. 获取最近 10 轮，作为本次模型上下文
-        List<ModelMessage> recentMessages =
-                chatMemory.getRecentMessages(userId, conversationId, 10);
-
-        // 3. 获取当前会话的历史摘要
-        String summary = summaryMemory.getSummary(userId, conversationId);
-
-        // 4. 复制最近消息，避免修改原始历史记录
-        List<ModelMessage> messages = new ArrayList<>(recentMessages);
-
-        // 5. 记录本次执行前的消息数量
-        int originalSize = messages.size();
-
-        // 6. 执行本轮对话，同时传入历史摘要
-        String result = execute(messages, message, summary);
-
-        // 7. 提取本轮新增消息
-        List<ModelMessage> newMessages = new ArrayList<>(
-                messages.subList(originalSize, messages.size())
+        Object lock = conversationLocks.computeIfAbsent(
+                lockKey,
+                key -> new Object()
         );
 
-        // 8. 将本轮新增消息追加到完整历史
-        history.addAll(newMessages);
+        synchronized (lock) {
+            // 0. 检查是否需要生成摘要
+            summarizeIfNecessary(userId, conversationId);
 
-        // 9. 保存完整历史记录
-        chatMemory.saveMessages(userId, conversationId, history);
+            // 1. 获取完整历史记录
+            List<ModelMessage> history =
+                    chatMemory.getMessages(userId, conversationId);
 
-        return result;
+            // 2. 获取最近 10 轮，作为本次模型上下文
+            List<ModelMessage> recentMessages =
+                    chatMemory.getRecentMessages(userId, conversationId, 10);
+
+            // 3. 获取当前会话的历史摘要
+            String summary = summaryMemory.getSummary(userId, conversationId);
+
+            // 4. 复制最近消息，避免修改原始历史记录
+            List<ModelMessage> messages = new ArrayList<>(recentMessages);
+
+            // 5. 记录本次执行前的消息数量
+            int originalSize = messages.size();
+
+            // 6. 执行本轮对话，同时传入历史摘要
+            String result = execute(messages, message, summary);
+
+            // 7. 提取本轮新增消息
+            List<ModelMessage> newMessages = new ArrayList<>(
+                    messages.subList(originalSize, messages.size())
+            );
+
+            // 8. 将本轮新增消息追加到完整历史
+            history.addAll(newMessages);
+
+            // 9. 保存完整历史记录
+            chatMemory.saveMessages(userId, conversationId, history);
+
+            return result;
+        }
+    }
+
+
+    /**
+     * 调用大模型，并在遇到可重试异常时执行指数退避重试。
+     *
+     * @param request 统一模型请求
+     * @return 模型响应
+     */
+    private ModelResponse chatWithRetry(ModelRequest request) {
+
+        // 记录已经重试的次数，不包含首次调用
+        int retryCount = 0;
+
+        while (true) {
+            try {
+                // 执行模型调用
+                final ModelResponse response = modelClient.chat(request);
+
+                // 检查模型是否返回有效结果
+                if (response == null) {
+                    throw new IllegalStateException("模型返回结果为空");
+                }
+
+                // 只有发生过重试，才记录重试成功日志
+                if (retryCount > 0) {
+                    log.info("模型重试成功，模型：{}，重试次数：{}",
+                            modelClient.getModelName(), retryCount);
+                }
+
+                return response;
+
+            } catch (ModelCallException e) {
+
+                // 记录模型调用失败，不打印请求内容
+                log.warn("模型调用失败，模型：{}，调用次数：{}，是否可重试：{}，异常类型：{}",
+                        modelClient.getModelName(),
+                        retryCount + 1,
+                        e.isRetryable(),
+                        e.getClass().getSimpleName());
+
+                // 异常不允许重试，直接抛出
+                if (!e.isRetryable()) {
+                    log.error("模型异常不可重试，结束调用");
+                    throw e;
+                }
+
+                // 已达到最大重试次数，不再继续尝试
+                if (retryCount >= MAX_RETRIES) {
+                    log.error("模型调用达到最大重试次数：{}", MAX_RETRIES);
+                    throw e;
+                }
+
+                // 增加重试次数
+                retryCount++;
+
+                // 计算指数退避等待时间（使用 Full Jitter）
+                final long delay = calculateRetryDelay(retryCount);
+
+                // 记录重试信息
+                log.warn("准备重试模型调用，模型：{}，第 {} 次重试，等待 {} ms",
+                        modelClient.getModelName(), retryCount, delay);
+
+                try {
+                    // 暂停当前线程，等待下一次重试
+                    Thread.sleep(delay);
+
+                } catch (InterruptedException interruptedException) {
+
+                    // 恢复线程中断状态
+                    Thread.currentThread().interrupt();
+
+                    log.warn("模型重试等待被中断，停止重试");
+
+                    throw new IllegalStateException(
+                            "模型重试等待被中断",
+                            interruptedException
+                    );
+                }
+            }
+        }
+    }
+
+    /**
+     * 计算指数退避等待时间，采用 Capped Exponential Backoff + Full Jitter。
+     *
+     * @param retryCount 当前重试次数，从 1 开始
+     * @return 随机等待时间，单位毫秒
+     */
+    private long calculateRetryDelay(int retryCount) {
+
+        if (retryCount < 1) {
+            throw new IllegalArgumentException("重试次数必须大于等于 1");
+        }
+
+        // 计算指数退避上限
+        long backoff = BASE_DELAY_MS;
+
+        for (int i = 1; i < retryCount && backoff < MAX_DELAY_MS; i++) {
+            // 防止翻倍时超过最大等待时间
+            if (backoff > MAX_DELAY_MS / 2) {
+                backoff = MAX_DELAY_MS;
+            } else {
+                backoff *= 2;
+            }
+        }
+
+        // Full Jitter：在 0 到指数退避上限之间随机等待
+        return ThreadLocalRandom.current().nextLong(backoff + 1);
     }
 
     /**
@@ -145,8 +392,8 @@ public class Agent {
                            String message,
                            String summary) {
 
-        System.out.println("========== Agent 开始执行 ==========");
-        System.out.println("当前使用模型：" + modelClient.getModelName());
+        // 记录 Agent 开始执行
+        log.info("Agent 开始执行，模型：{}", modelClient.getModelName());
 
         // 将本次用户输入加入对话历史
         messages.add(ModelMessage.user(message));
@@ -170,6 +417,9 @@ public class Agent {
 
         for (int round = 0; round < MAX_TOOL_ROUNDS; round++) {
 
+            log.debug("Agent 执行第 {} 轮，当前模型：{}",
+                    round + 1, modelClient.getModelName());
+
             // 构建统一模型请求，携带摘要和原始对话消息
             ModelRequest request = new ModelRequest(
                     systemPrompt,
@@ -177,20 +427,20 @@ public class Agent {
                     tools
             );
 
-            System.out.println("正在请求大模型...");
+            // 记录模型请求
+            log.debug("正在请求大模型，第 {} 轮", round + 1);
 
             // 请求模型
-            ModelResponse response = modelClient.chat(request);
+            ModelResponse response = chatWithRetry(request);
 
             // 模型没有要求调用工具，说明可以返回最终回答
             if (!response.hasToolCalls()) {
 
-                System.out.println("========== 模型最终回复 ==========");
-                System.out.println(response.getContent());
-                System.out.println("========== Agent 执行结束 ==========");
-
                 // 将模型最终回答加入聊天历史
                 messages.add(ModelMessage.assistant(response.getContent(), null));
+
+                log.info("Agent 执行完成，模型：{}，执行轮数：{}",
+                        modelClient.getModelName(), round + 1);
 
                 return response.getContent();
             }
@@ -199,7 +449,9 @@ public class Agent {
                 throw new IllegalStateException("当前 Agent 没有配置工具执行器");
             }
 
-            System.out.println("模型请求调用工具...");
+            // 记录模型请求的工具数量
+            log.info("模型请求调用工具，本轮工具数量：{}",
+                    response.getToolCalls().size());
 
             // 保存 assistant 的工具调用消息
             messages.add(
@@ -212,13 +464,14 @@ public class Agent {
             // 逐个执行模型请求的工具
             for (ToolCall toolCall : response.getToolCalls()) {
 
-                System.out.println("工具名称：" + toolCall.getName());
-                System.out.println("工具参数：" + toolCall.getArgumentsJson());
+                // 记录工具调用信息，不打印工具参数
+                log.info("开始执行工具，工具名称：{}", toolCall.getName());
 
                 try {
                     String result = toolExecutor.execute(toolCall);
 
-                    System.out.println("工具执行结果：" + result);
+                    // 记录工具执行成功，不打印工具返回内容
+                    log.info("工具执行成功，工具名称：{}", toolCall.getName());
 
                     // 将工具结果交还模型
                     messages.add(
@@ -226,6 +479,11 @@ public class Agent {
                     );
 
                 } catch (Exception e) {
+
+                    // 记录工具执行异常
+                    log.warn("工具执行失败，工具名称：{}，异常类型：{}",
+                            toolCall.getName(),
+                            e.getClass().getSimpleName());
 
                     // 将工具执行失败的信息交还模型，让模型处理
                     messages.add(
@@ -238,8 +496,11 @@ public class Agent {
             }
         }
 
+        log.error("Agent 工具调用次数超过限制：{}", MAX_TOOL_ROUNDS);
+
         throw new IllegalStateException(
                 "Agent 工具调用次数超过限制：" + MAX_TOOL_ROUNDS
         );
     }
+
 }

@@ -33,6 +33,8 @@ public class DeepSeekModelClient extends OpenAICompatibleModelClient {
         return OpenAIOkHttpClient.builder()
                 .apiKey(apiKey)
                 .baseUrl("https://api.deepseek.com")
+                //关闭SDK自动重试，统一让Agent 管理重试
+                .maxRetries(0)
                 .build();
     }
 }

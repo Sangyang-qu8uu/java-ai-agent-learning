@@ -63,6 +63,15 @@ application-secret.yaml
 *.tmp
 *.bak
 *.swp
-# IntelliJ IDEA
-.idea/
-*.iml
+
+# ==============================
+# Logback
+# ==============================
+logs/
+*.log.*
+
+# ==============================
+# Runtime Files
+# ==============================
+*.pid
+*.lock

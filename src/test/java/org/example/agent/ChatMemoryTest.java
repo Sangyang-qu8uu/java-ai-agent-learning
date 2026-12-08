@@ -7,10 +7,12 @@ import org.example.agent.memory.ConversationService;
 import org.example.agent.memory.SummaryMemory;
 import org.example.agent.model.ModelClient;
 import org.example.agent.model.ModelMessage;
+import org.example.agent.model.ToolCall;
 import org.example.agent.model.client.QwenModelClient;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -204,4 +206,111 @@ public class ChatMemoryTest {
 
         assertEquals(20, history.size());
     }
+
+
+    @Test
+    public void testRecentMessagesWithToolCalls() {
+
+        final ChatMemory chatMemory = new ChatMemory();
+
+        final String userId = "user-001";
+        final String conversationId = "conversation-001";
+
+        final List<ModelMessage> history = new ArrayList<>();
+
+        // 第一轮：普通对话
+        history.add(ModelMessage.user("第一轮问题"));
+        history.add(ModelMessage.assistant("第一轮回答", null));
+
+        // 第二轮：包含工具调用
+        history.add(ModelMessage.user("查询订单"));
+        history.add(ModelMessage.assistant(
+                null,
+                Arrays.asList(new ToolCall("call-001", "queryOrder", "{}"))
+        ));
+        history.add(ModelMessage.tool("call-001", "订单查询成功"));
+        history.add(ModelMessage.assistant("订单已经发货", null));
+
+        // 第三轮：普通对话
+        history.add(ModelMessage.user("第三轮问题"));
+        history.add(ModelMessage.assistant("第三轮回答", null));
+
+        chatMemory.saveMessages(userId, conversationId, history);
+
+        // 只保留最近两轮
+        final List<ModelMessage> recentMessages =
+                chatMemory.getRecentMessages(userId, conversationId, 2);
+
+        assertEquals(6, recentMessages.size());
+
+        // 第一轮应该被排除
+        assertEquals("查询订单", recentMessages.get(0).getContent());
+
+        // 工具调用链必须完整保留
+        assertEquals("assistant", recentMessages.get(1).getRole());
+        assertEquals("tool", recentMessages.get(2).getRole());
+        assertEquals("assistant", recentMessages.get(3).getRole());
+
+        // 第三轮也应该保留
+        assertEquals("第三轮问题", recentMessages.get(4).getContent());
+    }
+
+    @Test
+    public void testIncompleteRoundIsPreserved() {
+
+        final ChatMemory chatMemory = new ChatMemory();
+
+        final String userId = "user-003";
+        final String conversationId = "conversation-003";
+
+        final List<ModelMessage> history = new ArrayList<>();
+
+        // 第一轮：完整普通对话
+        history.add(ModelMessage.user("第一轮问题"));
+        history.add(ModelMessage.assistant("第一轮回答", null));
+
+        // 第二轮：完整普通对话
+        history.add(ModelMessage.user("第二轮问题"));
+        history.add(ModelMessage.assistant("第二轮回答", null));
+
+        // 第三轮：工具调用尚未完成
+        history.add(ModelMessage.user("查询订单"));
+        history.add(ModelMessage.assistant(
+                null,
+                Arrays.asList(new ToolCall("call-001", "queryOrder", "{}"))
+        ));
+        history.add(ModelMessage.tool("call-001", "订单查询结果"));
+
+        chatMemory.saveMessages(userId, conversationId, history);
+
+        // 1. 最近保留一轮完整对话，同时保留未完成的第三轮
+        final List<ModelMessage> recentMessages =
+                chatMemory.getRecentMessages(userId, conversationId, 1);
+
+        // 第二轮 2 条 + 第三轮 3 条
+        assertEquals(5, recentMessages.size());
+
+        // 验证第二轮完整保留
+        assertEquals("第二轮问题", recentMessages.get(0).getContent());
+        assertEquals("第二轮回答", recentMessages.get(1).getContent());
+
+        // 验证第三轮工具调用链完整保留
+        assertEquals("查询订单", recentMessages.get(2).getContent());
+        assertEquals("assistant", recentMessages.get(3).getRole());
+        assertEquals("tool", recentMessages.get(4).getRole());
+
+        // 2. 获取需要生成摘要的旧消息，只能获取第一轮完整对话
+        final List<ModelMessage> oldMessages =
+                chatMemory.getOldMessages(userId, conversationId, 1);
+
+        assertEquals(2, oldMessages.size());
+        assertEquals("第一轮问题", oldMessages.get(0).getContent());
+        assertEquals("第一轮回答", oldMessages.get(1).getContent());
+
+        // 验证未完成的第三轮没有被纳入摘要
+        assertFalse(oldMessages.stream()
+                .anyMatch(message -> "查询订单".equals(message.getContent())));
+    }
+
+
 }

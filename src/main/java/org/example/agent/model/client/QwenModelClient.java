@@ -33,6 +33,8 @@ public class QwenModelClient extends OpenAICompatibleModelClient {
         return OpenAIOkHttpClient.builder()
                 .apiKey(apiKey)
                 .baseUrl("https://dashscope.aliyuncs.com/compatible-mode/v1")
+                //关闭SDK自动重试，统一让Agent 管理重试
+                .maxRetries(0)
                 .build();
     }
 }
