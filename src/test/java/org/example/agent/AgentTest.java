@@ -1,14 +1,19 @@
 package org.example.agent;
 
+import org.example.agent.audit.ToolAuditService;
 import org.example.agent.core.Agent;
 import org.example.agent.exception.ModelCallException;
 import org.example.agent.memory.ChatMemory;
 import org.example.agent.memory.SummaryMemory;
-import org.example.agent.model.ModelMessage;
+import org.example.agent.model.*;
+import org.example.agent.tool.CreditTool;
+import org.example.agent.tool.ToolExecutor;
 import org.example.client.RecordingModelClient;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -393,6 +398,401 @@ public class AgentTest {
 
         // 首次调用 + 三次额外重试 = 四次
         assertEquals(4, modelClient.getChatCount());
+    }
+    /**
+     * 模拟按照指定顺序返回模型响应的客户端。
+     */
+    private static class SequenceModelClient implements ModelClient {
+
+        private final List<ModelResponse> responses;
+        private final AtomicInteger chatCount = new AtomicInteger(0);
+
+        public SequenceModelClient(List<ModelResponse> responses) {
+            this.responses = responses;
+        }
+
+        @Override
+        public ModelResponse chat(ModelRequest request) {
+            // 获取当前模型请求对应的响应下标
+            int index = chatCount.getAndIncrement();
+
+            if (index >= responses.size()) {
+                throw new IllegalStateException("没有更多模拟模型响应");
+            }
+
+            return responses.get(index);
+        }
+
+        @Override
+        public String getModelName() {
+            return "sequence-model";
+        }
+
+        public int getChatCount() {
+            return chatCount.get();
+        }
+    }
+
+    /**
+     * 统计工具实际执行次数的测试执行器。
+     */
+    private static class CountingToolExecutor extends ToolExecutor {
+
+        private final AtomicInteger executeCount = new AtomicInteger(0);
+
+        public CountingToolExecutor() {
+            super(new CreditTool());
+        }
+
+        @Override
+        public String execute(ToolCall toolCall, UserContext userContext) {
+            // 每次真正进入工具执行方法时，记录一次
+            executeCount.incrementAndGet();
+
+            return "模拟工具执行成功";
+        }
+
+        public int getExecuteCount() {
+            return executeCount.get();
+        }
+    }
+
+    /**
+     * 测试单轮工具调用数量超过限制时，Agent 拒绝执行整批工具。
+     */
+    @Test
+    public void testSingleRoundToolCallLimit() {
+
+        // 1. 模拟模型一次性返回 4 个工具调用
+        List<ToolCall> toolCalls = List.of(
+                new ToolCall("call-1", "queryCredit", "{\"customerId\":\"user-001\"}"),
+                new ToolCall("call-2", "queryCredit", "{\"customerId\":\"user-001\"}"),
+                new ToolCall("call-3", "queryCredit", "{\"customerId\":\"user-001\"}"),
+                new ToolCall("call-4", "queryCredit", "{\"customerId\":\"user-001\"}")
+        );
+
+        // 2. 创建模型模拟客户端
+        SequenceModelClient modelClient = new SequenceModelClient(
+                List.of(new ModelResponse(null, toolCalls))
+        );
+
+        // 3. 创建工具执行器
+        CountingToolExecutor toolExecutor = new CountingToolExecutor();
+
+        // 4. 创建 Agent
+        Agent agent = new Agent(
+                modelClient,
+                toolExecutor,
+                new ChatMemory(),
+                new SummaryMemory()
+        );
+
+        // 5. 执行 Agent，预期因为单轮工具数量超限而抛出异常
+        assertThrows(
+                IllegalStateException.class,
+                () -> agent.run("user-001", "conversation-001", "查询我的授信额度")
+        );
+
+        // 6. 验证模型只调用了一次
+        assertEquals(1, modelClient.getChatCount());
+
+        // 7. 验证工具一次都没有执行
+        assertEquals(0, toolExecutor.getExecuteCount());
+    }
+
+    /**
+     * 测试单次 Agent 任务累计工具调用数量超过限制时，拒绝执行整批工具。
+     */
+    @Test
+    public void testTotalToolCallLimit() {
+
+        // 构造前三轮各 3 个工具，第四轮 2 个工具
+        List<ModelResponse> responses = List.of(
+                new ModelResponse(null, createToolCalls(3)),
+                new ModelResponse(null, createToolCalls(3)),
+                new ModelResponse(null, createToolCalls(3)),
+                new ModelResponse(null, createToolCalls(2))
+        );
+
+        SequenceModelClient modelClient = new SequenceModelClient(responses);
+        CountingToolExecutor toolExecutor = new CountingToolExecutor();
+
+        Agent agent = new Agent(
+                modelClient,
+                toolExecutor,
+                new ChatMemory(),
+                new SummaryMemory()
+        );
+
+        assertThrows(
+                IllegalStateException.class,
+                () -> agent.run("user-001", "conversation-001", "执行多轮工具调用")
+        );
+
+        // 前三轮各执行 3 次，第四轮整批拒绝
+        assertEquals(9, toolExecutor.getExecuteCount());
+
+        // 第四轮检查超限后，不会再请求模型
+        assertEquals(4, modelClient.getChatCount());
+    }
+
+    /**
+     * 创建指定数量的模拟工具调用。
+     */
+    private static List<ToolCall> createToolCalls(int count) {
+
+        List<ToolCall> toolCalls = new ArrayList<>();
+
+        for (int i = 0; i < count; i++) {
+            toolCalls.add(new ToolCall(
+                    "call-" + i,
+                    "queryCredit",
+                    "{\"customerId\":\"user-001\"}"
+            ));
+        }
+
+        return toolCalls;
+    }
+
+
+    /**
+     * 测试工具执行成功后，Agent 是否正确生成审计记录。
+     */
+    @Test
+    public void testToolExecutionSuccessCreatesAuditRecord() {
+
+        // 1. 准备模型响应数据：
+        // 第一次调用模型时，返回一个工具调用请求。
+        // 第二次调用模型时，返回工具执行后的最终回答。
+        List<ModelResponse> responses = Arrays.asList(
+                new ModelResponse(
+                        "准备查询授信额度",
+                        Collections.singletonList(
+                                new ToolCall(
+                                        "call-001",
+                                        "queryCredit",
+                                        "{\"customerId\":\"C001\"}"
+                                )
+                        )
+                ),
+                new ModelResponse(
+                        "客户授信额度为 10000 元",
+                        null
+                )
+        );
+
+        // 2. 使用计数器记录模型实际调用次数。
+        AtomicInteger modelCallCount = new AtomicInteger(0);
+
+        // 3. 创建模拟模型客户端。
+        // 每调用一次 chat()，就返回预先准备好的下一条模型响应。
+        ModelClient modelClient = new ModelClient() {
+
+            @Override
+            public ModelResponse chat(ModelRequest request) {
+
+                // 获取当前调用次数对应的模型响应，并递增计数器。
+                return responses.get(modelCallCount.getAndIncrement());
+            }
+
+            @Override
+            public String getModelName() {
+                return "test-model";
+            }
+        };
+
+        // 4. 创建模拟工具执行器。
+        // 不执行真实的授信查询，直接返回模拟结果。
+        ToolExecutor toolExecutor = new ToolExecutor(new CreditTool()) {
+
+            @Override
+            public String execute(ToolCall toolCall, UserContext userContext) {
+
+                // 模拟工具成功执行，返回授信额度。
+                return "10000";
+            }
+        };
+
+        // 5. 创建工具执行审计服务。
+        // 测试过程中产生的审计记录会保存在这个对象中。
+        ToolAuditService auditService = new ToolAuditService();
+
+        // 6. 创建 Agent，并注入自定义审计服务。
+        // 这样测试结束后，可以直接读取审计记录进行断言。
+        Agent agent = new Agent(
+                modelClient,
+                toolExecutor,
+                new ChatMemory(),
+                new SummaryMemory(),
+                auditService
+        );
+
+        // 7. 执行 Agent，模拟指定用户查询授信额度。
+        String result = agent.run(
+                "user-001",
+                "conversation-001",
+                "查询客户 C001 的授信额度"
+        );
+
+        // 8. 验证 Agent 最终返回的回答是否正确。
+        assertEquals("客户授信额度为 10000 元", result);
+
+        // 9. 验证模型调用次数。
+        // 第一次请求工具，第二次根据工具结果生成最终回答。
+        assertEquals(2, modelCallCount.get());
+
+        // 10. 获取 Agent 执行过程中产生的全部审计记录。
+        List<ToolAuditRecord> records = auditService.getAll();
+
+        // 本次只执行了一个工具，因此应该只有一条审计记录。
+        assertEquals(1, records.size());
+
+        // 获取本次工具执行对应的审计记录。
+        ToolAuditRecord record = records.get(0);
+
+        // 11. 验证审计记录中的用户身份。
+        assertEquals("user-001", record.getUserId());
+
+        // 验证实际执行的工具名称。
+        assertEquals("queryCredit", record.getToolName());
+
+        // 验证模型生成的工具调用 ID。
+        assertEquals("call-001", record.getToolCallId());
+
+        // 验证工具执行状态为成功。
+        assertEquals("SUCCESS", record.getStatus());
+
+        // 12. 验证工具执行开始时间和结束时间均已记录。
+        assertNotNull(record.getStartTime());
+        assertNotNull(record.getEndTime());
+
+        // 工具执行成功时，不应该存在错误信息。
+        assertNull(record.getErrorMessage());
+
+        // 13. 验证结束时间不能早于开始时间。
+        assertFalse(
+                record.getEndTime().isBefore(record.getStartTime())
+        );
+    }
+
+
+    /**
+     * 测试工具执行失败后，Agent 是否仍然正确生成审计记录。
+     */
+    @Test
+    public void testToolExecutionFailureCreatesAuditRecord() {
+
+        // 1. 准备模型响应数据。
+        // 第一次调用模型时，要求执行 queryCredit 工具。
+        // 第二次调用模型时，返回最终回答。
+        List<ModelResponse> responses = Arrays.asList(
+                new ModelResponse(
+                        "准备查询授信额度",
+                        Collections.singletonList(
+                                new ToolCall(
+                                        "call-002",
+                                        "queryCredit",
+                                        "{\"customerId\":\"C001\"}"
+                                )
+                        )
+                ),
+                new ModelResponse(
+                        "查询失败，暂时无法获取授信额度",
+                        null
+                )
+        );
+
+        // 2. 使用计数器记录模型调用次数。
+        AtomicInteger modelCallCount = new AtomicInteger(0);
+
+        // 3. 创建模拟模型客户端。
+        ModelClient modelClient = new ModelClient() {
+
+            @Override
+            public ModelResponse chat(ModelRequest request) {
+
+                // 按调用顺序返回预先准备好的模型响应。
+                return responses.get(modelCallCount.getAndIncrement());
+            }
+
+            @Override
+            public String getModelName() {
+                return "test-model";
+            }
+        };
+
+        // 4. 创建模拟工具执行器。
+        // 本次故意抛出异常，模拟工具执行失败。
+        ToolExecutor toolExecutor = new ToolExecutor(new CreditTool()) {
+
+            @Override
+            public String execute(ToolCall toolCall, UserContext userContext) {
+
+                // 模拟工具内部发生异常。
+                throw new IllegalStateException("模拟工具执行异常");
+            }
+        };
+
+        // 5. 创建工具执行审计服务。
+        ToolAuditService auditService = new ToolAuditService();
+
+        // 6. 创建 Agent，并注入审计服务。
+        Agent agent = new Agent(
+                modelClient,
+                toolExecutor,
+                new ChatMemory(),
+                new SummaryMemory(),
+                auditService
+        );
+
+        // 7. 执行 Agent。
+        // 虽然工具执行失败，但 Agent 会将固定错误提示交还模型，
+        // 由模型继续生成最终回答。
+        String result = agent.run(
+                "user-001",
+                "conversation-001",
+                "查询客户 C001 的授信额度"
+        );
+
+        // 8. 验证 Agent 最终回答。
+        assertEquals("查询失败，暂时无法获取授信额度", result);
+
+        // 9. 验证模型仍然调用了两次。
+        // 第一次请求工具，第二次生成最终回答。
+        assertEquals(2, modelCallCount.get());
+
+        // 10. 获取审计记录。
+        List<ToolAuditRecord> records = auditService.getAll();
+
+        // 工具虽然执行失败，但仍然应该产生一条审计记录。
+        assertEquals(1, records.size());
+
+        ToolAuditRecord record = records.get(0);
+
+        // 11. 验证审计记录中的用户身份。
+        assertEquals("user-001", record.getUserId());
+
+        // 验证工具名称。
+        assertEquals("queryCredit", record.getToolName());
+
+        // 验证工具调用 ID。
+        assertEquals("call-002", record.getToolCallId());
+
+        // 验证执行状态为失败。
+        assertEquals("FAILED", record.getStatus());
+
+        // 12. 验证开始时间和结束时间均已记录。
+        assertNotNull(record.getStartTime());
+        assertNotNull(record.getEndTime());
+
+        // 验证结束时间不早于开始时间。
+        assertFalse(
+                record.getEndTime().isBefore(record.getStartTime())
+        );
+
+        // 13. 验证审计记录保存了异常类型。
+        // 不应该直接把内部异常详细信息暴露给模型或审计记录。
+        assertEquals("IllegalStateException", record.getErrorMessage());
     }
 
 }

@@ -1,6 +1,7 @@
 
 package org.example.agent.core;
 
+import org.example.agent.audit.ToolAuditService;
 import org.example.agent.exception.ModelCallException;
 import org.example.agent.memory.ChatMemory;
 import org.example.agent.memory.SummaryMemory;
@@ -9,6 +10,7 @@ import org.example.agent.tool.ToolExecutor;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -33,6 +35,13 @@ public class Agent {
      * Agent Loop 最大执行轮数
      */
     private static final int MAX_TOOL_ROUNDS = 5;
+
+    /**
+     * Agent 最多允许请求模型的次数。
+     * 5 轮工具调用后，额外保留 1 次模型请求生成最终回答。
+     */
+    private static final int MAX_MODEL_CALLS = MAX_TOOL_ROUNDS + 1;
+
     /**
      * 最大重试次数。
      * 不包含首次调用，3 表示最多调用模型 4 次。
@@ -49,6 +58,16 @@ public class Agent {
      */
     private static final long MAX_DELAY_MS = 30000;
 
+    /**
+     * Agent 一次任务允许执行的最大工具调用总次数。
+     */
+    private static final int MAX_TOTAL_TOOL_CALLS = 10;
+
+    /**
+     * Agent 单轮允许执行的最大工具调用数量。
+     */
+    private static final int MAX_SINGLE_ROUND_TOOL_CALLS = 3;
+
     // 模型客户端
     private final ModelClient modelClient;
 
@@ -60,6 +79,9 @@ public class Agent {
 
     // 摘要记忆
     private final SummaryMemory summaryMemory;
+
+    // 工具执行审计服务
+    private final ToolAuditService toolAuditService;
 
     /**
      * 会话级锁，保证同一用户的同一会话串行执行。
@@ -100,21 +122,36 @@ public class Agent {
     }
 
     /**
-     * 完整模式，支持工具调用、聊天记忆和摘要记忆。
-     *
-     * @param modelClient 大模型客户端
-     * @param toolExecutor 工具执行器
-     * @param chatMemory 聊天记忆管理器
-     * @param summaryMemory 摘要记忆管理器
+     * 保留原有四参构造方式，默认创建内存审计服务。
      */
     public Agent(ModelClient modelClient,
                  ToolExecutor toolExecutor,
                  ChatMemory chatMemory,
                  SummaryMemory summaryMemory) {
+        this(modelClient, toolExecutor, chatMemory, summaryMemory,
+                new ToolAuditService());
+    }
+
+    /**
+     * 完整构造方式，支持自定义工具执行审计服务。
+     *
+     * @param modelClient 大模型客户端
+     * @param toolExecutor 工具执行器
+     * @param chatMemory 聊天记忆管理器
+     * @param summaryMemory 摘要记忆管理器
+     * @param toolAuditService 工具执行审计服务
+     */
+    public Agent(ModelClient modelClient,
+                 ToolExecutor toolExecutor,
+                 ChatMemory chatMemory,
+                 SummaryMemory summaryMemory,
+                 ToolAuditService toolAuditService) {
+
         this.modelClient = Objects.requireNonNull(modelClient, "modelClient 不能为空");
         this.toolExecutor = toolExecutor;
         this.chatMemory = Objects.requireNonNull(chatMemory, "chatMemory 不能为空");
         this.summaryMemory = Objects.requireNonNull(summaryMemory, "summaryMemory 不能为空");
+        this.toolAuditService = Objects.requireNonNull(toolAuditService, "toolAuditService 不能为空");
     }
 
 
@@ -212,7 +249,8 @@ public class Agent {
      * @return 最终模型回答
      */
     public String run(String message) {
-        return execute(new ArrayList<>(), message, null);
+        // 普通对话没有登录用户身份，不能执行需要权限校验的工具
+        return execute(new ArrayList<>(), message, null,null);
     }
 
     /**
@@ -253,18 +291,23 @@ public class Agent {
             // 5. 记录本次执行前的消息数量
             int originalSize = messages.size();
 
-            // 6. 执行本轮对话，同时传入历史摘要
-            String result = execute(messages, message, summary);
 
-            // 7. 提取本轮新增消息
+            // 6. 根据当前用户 ID 创建用户上下文
+            // 当前项目使用 userId 模拟认证层提供的可信用户身份
+            UserContext userContext = new UserContext(userId);
+
+            // 7. 执行本轮对话，同时传入历史摘要
+            String result = execute(messages, message, summary,userContext);
+
+            // 8. 提取本轮新增消息
             List<ModelMessage> newMessages = new ArrayList<>(
                     messages.subList(originalSize, messages.size())
             );
 
-            // 8. 将本轮新增消息追加到完整历史
+            // 9. 将本轮新增消息追加到完整历史
             history.addAll(newMessages);
 
-            // 9. 保存完整历史记录
+            // 10. 保存完整历史记录
             chatMemory.saveMessages(userId, conversationId, history);
 
             return result;
@@ -380,17 +423,20 @@ public class Agent {
         return ThreadLocalRandom.current().nextLong(backoff + 1);
     }
 
+
     /**
      * Agent 核心执行逻辑，统一处理普通对话和工具调用。
      *
      * @param messages 当前对话历史
      * @param message 用户输入
      * @param summary 历史对话摘要
+     * @param userContext 当前登录用户上下文
      * @return 最终模型回答
      */
     private String execute(List<ModelMessage> messages,
                            String message,
-                           String summary) {
+                           String summary,
+                           UserContext userContext) {
 
         // 记录 Agent 开始执行
         log.info("Agent 开始执行，模型：{}", modelClient.getModelName());
@@ -415,7 +461,10 @@ public class Agent {
             systemPrompt += "\n如果需要查询授信额度，请使用 queryCredit 工具。";
         }
 
-        for (int round = 0; round < MAX_TOOL_ROUNDS; round++) {
+        // 记录本次 Agent 执行期间累计尝试执行的工具数量
+        int totalToolCalls = 0;
+
+        for (int round = 0; round < MAX_MODEL_CALLS; round++) {
 
             log.debug("Agent 执行第 {} 轮，当前模型：{}",
                     round + 1, modelClient.getModelName());
@@ -427,7 +476,6 @@ public class Agent {
                     tools
             );
 
-            // 记录模型请求
             log.debug("正在请求大模型，第 {} 轮", round + 1);
 
             // 请求模型
@@ -439,68 +487,164 @@ public class Agent {
                 // 将模型最终回答加入聊天历史
                 messages.add(ModelMessage.assistant(response.getContent(), null));
 
-                log.info("Agent 执行完成，模型：{}，执行轮数：{}",
-                        modelClient.getModelName(), round + 1);
+                log.info("Agent 执行完成，模型：{}，执行轮数：{}，工具调用总次数：{}",
+                        modelClient.getModelName(),
+                        round + 1,
+                        totalToolCalls);
 
                 return response.getContent();
+            }
+
+            // 最后一次模型请求只允许生成最终回答，不允许继续调用工具
+            if (round == MAX_TOOL_ROUNDS) {
+                log.warn("Agent 工具调用轮数超过限制，最大工具调用轮数：{}",
+                        MAX_TOOL_ROUNDS);
+
+                throw new IllegalStateException(
+                        "Agent 工具调用轮数超过限制：" + MAX_TOOL_ROUNDS
+                );
             }
 
             if (toolExecutor == null) {
                 throw new IllegalStateException("当前 Agent 没有配置工具执行器");
             }
 
-            // 记录模型请求的工具数量
-            log.info("模型请求调用工具，本轮工具数量：{}",
-                    response.getToolCalls().size());
+            // 获取本轮模型要求执行的工具
+            List<ToolCall> toolCalls = response.getToolCalls();
 
-            // 保存 assistant 的工具调用消息
+            // 防止模型返回异常的工具调用集合
+            if (toolCalls == null || toolCalls.isEmpty()) {
+                throw new IllegalStateException("模型返回的工具调用列表为空");
+            }
+
+            int currentRoundToolCalls = toolCalls.size();
+
+            log.info("模型请求调用工具，本轮工具数量：{}，累计已执行：{}",
+                    currentRoundToolCalls, totalToolCalls);
+
+            // 检查单轮工具调用数量
+            if (currentRoundToolCalls > MAX_SINGLE_ROUND_TOOL_CALLS) {
+                log.warn("Agent 单轮工具调用数量超过限制，当前数量：{}，最大数量：{}",
+                        currentRoundToolCalls,
+                        MAX_SINGLE_ROUND_TOOL_CALLS);
+
+                throw new IllegalStateException(
+                        "Agent 单轮工具调用数量超过限制：" + MAX_SINGLE_ROUND_TOOL_CALLS
+                );
+            }
+
+            // 检查累计工具调用数量，整批检查，避免只执行部分工具
+            if (totalToolCalls + currentRoundToolCalls > MAX_TOTAL_TOOL_CALLS) {
+                log.warn("Agent 工具调用总次数超过限制，已执行：{}，本轮请求：{}，最大数量：{}",
+                        totalToolCalls,
+                        currentRoundToolCalls,
+                        MAX_TOTAL_TOOL_CALLS);
+
+                throw new IllegalStateException(
+                        "Agent 工具调用总次数超过限制：" + MAX_TOTAL_TOOL_CALLS
+                );
+            }
+
+            // 数量检查通过，保存 assistant 的工具调用消息
             messages.add(
                     ModelMessage.assistant(
                             response.getContent(),
-                            response.getToolCalls()
+                            toolCalls
                     )
             );
 
             // 逐个执行模型请求的工具
-            for (ToolCall toolCall : response.getToolCalls()) {
+            for (ToolCall toolCall : toolCalls) {
 
-                // 记录工具调用信息，不打印工具参数
-                log.info("开始执行工具，工具名称：{}", toolCall.getName());
+                // 在执行前计数，失败的调用也计入限制
+                totalToolCalls++;
+
+                log.info("开始执行工具，工具名称：{}，当前累计调用次数：{}", toolCall.getName(), totalToolCalls);
+
+                // 记录工具执行开始时间
+                LocalDateTime startTime = LocalDateTime.now();
+
+                // 默认认为工具执行成功
+                String status = "SUCCESS";
+
+                // 成功时没有错误信息
+                String errorMessage = null;
 
                 try {
-                    String result = toolExecutor.execute(toolCall);
-
-                    // 记录工具执行成功，不打印工具返回内容
+                    String result = toolExecutor.execute(toolCall, userContext);
                     log.info("工具执行成功，工具名称：{}", toolCall.getName());
 
                     // 将工具结果交还模型
+                    messages.add(ModelMessage.tool(toolCall.getId(), result));
+                } catch (SecurityException e) {
+                    // 记录权限校验失败
+                    status = "FAILED";
+                    errorMessage = "权限校验失败";
+
+                    // 权限异常只向模型返回固定提示，不暴露内部信息
+                    log.warn("工具权限校验失败，工具名称：{}", toolCall.getName());
+
                     messages.add(
-                            ModelMessage.tool(toolCall.getId(), result)
+                            ModelMessage.tool(
+                                    toolCall.getId(),
+                                    "工具执行失败：当前用户无权查询该客户的授信额度。"
+                            )
                     );
 
                 } catch (Exception e) {
 
-                    // 记录工具执行异常
-                    log.warn("工具执行失败，工具名称：{}，异常类型：{}",
-                            toolCall.getName(),
-                            e.getClass().getSimpleName());
+                    // 记录工具执行失败
+                    status = "FAILED";
 
-                    // 将工具执行失败的信息交还模型，让模型处理
+                    // 审计记录只保存异常类型，不直接暴露内部异常信息
+                    errorMessage = e.getClass().getSimpleName();
+                    // 内部异常不直接暴露给模型
+                    log.error("工具执行发生内部异常，工具名称：{}",
+                            toolCall.getName(), e);
+
                     messages.add(
                             ModelMessage.tool(
                                     toolCall.getId(),
-                                    "工具执行失败：" + e.getMessage()
+                                    "工具执行失败：系统暂时无法处理该请求，请稍后重试。"
                             )
                     );
+                }finally {
+                    // 无论工具执行成功还是失败，都尝试保存审计记录
+                    try {
+                        ToolAuditRecord record = new ToolAuditRecord(
+                                userContext == null
+                                        ? null
+                                        : userContext.getCurrentUserId(),
+                                toolCall.getName(),
+                                toolCall.getId(),
+                                status,
+                                startTime,
+                                LocalDateTime.now(),
+                                errorMessage
+                        );
+
+                        toolAuditService.save(record);
+
+                        log.info("工具审计记录保存成功，工具名称：{}，执行状态：{}",
+                                toolCall.getName(), status);
+
+                    } catch (Exception auditException) {
+
+                        // 审计保存失败不能覆盖工具本身的执行结果
+                        log.error("工具审计记录保存失败，工具名称：{}",
+                                toolCall.getName(), auditException);
+                    }
                 }
             }
         }
 
-        log.error("Agent 工具调用次数超过限制：{}", MAX_TOOL_ROUNDS);
+        log.error("Agent 模型交互轮数超过限制：{}，工具调用总次数：{}",
+                MAX_TOOL_ROUNDS, totalToolCalls);
 
         throw new IllegalStateException(
-                "Agent 工具调用次数超过限制：" + MAX_TOOL_ROUNDS
+                "Agent 模型交互轮数超过限制：" + MAX_TOOL_ROUNDS
         );
     }
+
 
 }

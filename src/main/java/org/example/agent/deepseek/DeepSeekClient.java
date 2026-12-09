@@ -3,6 +3,8 @@ package org.example.agent.deepseek;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -22,7 +24,8 @@ import java.util.Map;
  * @since 2026/12/7
  */
 public class DeepSeekClient {
-
+    // 创建日志对象
+    private static final Logger log = LoggerFactory.getLogger(DeepSeekClient.class);
     private static final String API_URL =
             "https://api.deepseek.com/chat/completions";
 
@@ -39,11 +42,9 @@ public class DeepSeekClient {
         try {
             String answer = chat("你好，请介绍一下你自己。");
 
-            System.out.println("DeepSeek 回复：");
-            System.out.println(answer);
-
+            log.info("DeepSeek 回复：\n {}",answer);
         } catch (Exception e) {
-            System.err.println("DeepSeek 调用失败：" + e.getMessage());
+            log.error("DeepSeek 调用失败：{}", e.getMessage());
         }
     }
 

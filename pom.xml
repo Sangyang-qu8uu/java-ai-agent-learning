@@ -14,10 +14,26 @@
         <maven.compiler.target>17</maven.compiler.target>
         <maven.compiler.release>17</maven.compiler.release>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+        <!-- Spring Framework 版本 -->
+        <spring.version>7.1.0</spring.version>
     </properties>
 
 
     <dependencies>
+        <!-- Spring IoC 容器及 XML 配置支持 -->
+        <dependency>
+            <groupId>org.springframework</groupId>
+            <artifactId>spring-context</artifactId>
+            <version>${spring.version}</version>
+        </dependency>
+
+
+        <dependency>
+            <groupId>jakarta.annotation</groupId>
+            <artifactId>jakarta.annotation-api</artifactId>
+            <version>3.0.0</version>
+        </dependency>
+
         <!--jackson配置-->
         <dependency>
             <groupId>com.fasterxml.jackson.core</groupId>
@@ -72,6 +88,14 @@
                     <source>17</source>
                     <target>17</target>
                 </configuration>
+            </plugin>
+
+            <!-- Maven 3.3.9 默认 Surefire 2.12.4 只识别 JUnit 3，
+                 固定到 3.x 才能正确执行 JUnit 5 测试 -->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-surefire-plugin</artifactId>
+                <version>3.2.5</version>
             </plugin>
         </plugins>
     </build>

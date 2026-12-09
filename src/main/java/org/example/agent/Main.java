@@ -5,6 +5,8 @@ import org.example.agent.model.ModelClient;
 import org.example.agent.model.client.ClaudeModelClient;
 import org.example.agent.model.client.DeepSeekModelClient;
 import org.example.agent.model.client.QwenModelClient;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
  * Copyright (c) 2025 Your Company, Inc. All rights reserved.
@@ -15,6 +17,8 @@ import org.example.agent.model.client.QwenModelClient;
  * @since 2026/12/7
  */
 public class Main {
+
+    private static final Logger log = LoggerFactory.getLogger(Main.class);
 
     public static void main(String[] args) {
 
@@ -52,6 +56,6 @@ public class Main {
         Agent agent = new Agent(modelClient);
 
         // 执行用户任务
-        agent.run("请介绍一下 Java AI Agent");
+        log.info(agent.run("请介绍一下 Java AI Agent"));
     }
 }

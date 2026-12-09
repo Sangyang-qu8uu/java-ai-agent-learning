@@ -5,6 +5,8 @@ import com.anthropic.client.okhttp.AnthropicOkHttpClient;
 import com.anthropic.models.messages.Message;
 import com.anthropic.models.messages.MessageCreateParams;
 import com.anthropic.models.messages.Model;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
  * Copyright (c) 2025 Your Company, Inc. All rights reserved.
@@ -15,6 +17,8 @@ import com.anthropic.models.messages.Model;
  * @since 2026/12/7
  */
 public class AnthropicSdkDemo {
+
+    private static final Logger log = LoggerFactory.getLogger(AnthropicSdkDemo.class);
 
     public static void main(String[] args) {
 
@@ -43,11 +47,11 @@ public class AnthropicSdkDemo {
         Message message = client.messages().create(params);
 
         // 4. 获取模型回复
-        System.out.println("Claude 回复：");
+        log.info("Claude 回复：");
 
         message.content().forEach(block ->
                 block.text().ifPresent(textBlock ->
-                        System.out.println(textBlock.text())
+                        log.info(textBlock.text())
                 )
         );
     }

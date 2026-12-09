@@ -8,8 +8,10 @@ import org.example.agent.memory.SummaryMemory;
 import org.example.agent.model.ModelClient;
 import org.example.agent.model.ModelMessage;
 import org.example.agent.model.ToolCall;
-import org.example.agent.model.client.QwenModelClient;
+import org.example.agent.model.client.DeepSeekModelClient;
 import org.junit.jupiter.api.Test;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -28,10 +30,12 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
  */
 public class ChatMemoryTest {
 
+    private static final Logger log = LoggerFactory.getLogger(ChatMemoryTest.class);
+
     @Test
     public void testChatMemory() {
 
-        ModelClient modelClient = new QwenModelClient();
+        ModelClient modelClient = new DeepSeekModelClient();
 
         // 创建统一的聊天记忆管理器
         ChatMemory chatMemory = new ChatMemory();
@@ -75,7 +79,7 @@ public class ChatMemoryTest {
     public void testConversationIsolation() {
 
         // 创建模型客户端
-        ModelClient modelClient = new QwenModelClient();
+        ModelClient modelClient = new DeepSeekModelClient();
 
         // 创建统一的聊天记忆管理器
         ChatMemory chatMemory = new ChatMemory();
@@ -100,27 +104,27 @@ public class ChatMemoryTest {
                 conversationA,
                 "用户之前告诉我们，他是一名 Java 开发工程师。"
         );
-        System.out.println("========== 会话 A ==========");
+        log.info("========== 会话 A ==========");
 
         // 会话 A：告诉模型自己叫张三
         agent.run(userId, conversationA, "我叫张三，请记住我的名字");
 
-        System.out.println("========== 会话 B ==========");
+        log.info("========== 会话 B ==========");
 
         // 会话 B：告诉模型自己叫李四
         agent.run(userId, conversationB, "我叫李四，请记住我的名字");
 
-        System.out.println("========== 验证会话 A ==========");
+        log.info("========== 验证会话 A ==========");
 
         // 会话 A 应该记得张三
         agent.run(userId, conversationA, "我叫什么名字？");
 
-        System.out.println("========== 验证会话 B ==========");
+        log.info("========== 验证会话 B ==========");
 
         // 会话 B 应该记得李四
         agent.run(userId, conversationB, "我叫什么名字？");
 
-        System.out.println("========== 重置会话 A ==========");
+        log.info("========== 重置会话 A ==========");
 
         // 同时清除会话 A 的原始聊天记录和摘要
         conversationService.resetConversation(userId, conversationA);
@@ -128,7 +132,7 @@ public class ChatMemoryTest {
         // 会话 A 已经没有之前的聊天记忆
         agent.run(userId, conversationA, "我叫什么名字？");
 
-        System.out.println("========== 再次验证会话 B ==========");
+        log.info("========== 再次验证会话 B ==========");
 
         // 会话 B 不受会话 A 重置的影响
         agent.run(userId, conversationB, "我叫什么名字？");
