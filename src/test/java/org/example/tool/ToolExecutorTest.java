@@ -1,5 +1,6 @@
 package org.example.tool;
 
+import org.example.agent.exception.ToolExecutionTimeoutException;
 import org.example.agent.model.ToolCall;
 import org.example.agent.model.UserContext;
 import org.example.agent.tool.CreditTool;
@@ -246,5 +247,72 @@ class ToolExecutorTest {
                 () -> toolExecutor.execute(toolCall, userContext)
         );
     }
+    /**
+     * 测试用户无权查询其他客户时，权限异常能够向上传递。
+     */
+    @Test
+    public void testPermissionExceptionPropagates() {
 
+        CreditTool creditTool = new CreditTool();
+        ToolExecutor toolExecutor = new ToolExecutor(creditTool);
+
+        ToolCall toolCall = new ToolCall(
+                "call-001",
+                "queryCredit",
+                "{\"customerId\":\"user-B\"}"
+        );
+
+        UserContext userContext = new UserContext("user-A");
+
+        assertThrows(
+                SecurityException.class,
+                () -> toolExecutor.execute(toolCall, userContext)
+        );
+    }
+
+
+    /**
+     * 测试工具执行超过指定时间后触发超时异常。
+     */
+    @Test
+    public void testToolExecutionTimeout() {
+
+        // 1. 创建模拟耗时工具
+        CreditTool slowCreditTool = new CreditTool() {
+            @Override
+            public String queryCredit(String customerId, UserContext userContext) {
+
+                try {
+                    // 模拟业务执行需要 500 毫秒
+                    Thread.sleep(500);
+                } catch (InterruptedException e) {
+                    // 响应线程中断请求
+                    Thread.currentThread().interrupt();
+                    throw new IllegalStateException("工具执行被中断", e);
+                }
+
+                return super.queryCredit(customerId, userContext);
+            }
+        };
+
+        // 2. 设置工具超时时间为 100 毫秒
+        try (ToolExecutor toolExecutor = new ToolExecutor(slowCreditTool, 100)) {
+
+            // 3. 创建工具调用
+            ToolCall toolCall = new ToolCall(
+                    "call-1",
+                    "queryCredit",
+                    "{\"customerId\":\"user-001\"}"
+            );
+
+            // 4. 执行工具，预期发生超时异常
+            assertThrows(
+                    ToolExecutionTimeoutException.class,
+                    () -> toolExecutor.execute(
+                            toolCall,
+                            new UserContext("user-001")
+                    )
+            );
+        }
+    }
 }

@@ -4,17 +4,15 @@ package org.example.agent.tool;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.example.agent.exception.ToolExecutionTimeoutException;
 import org.example.agent.model.ToolCall;
 import org.example.agent.model.ToolDefinition;
 import org.example.agent.model.UserContext;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.util.Collections;
-import java.util.Iterator;
-import java.util.List;
-import java.util.Map;
-import java.util.Objects;
+import java.util.*;
+import java.util.concurrent.*;
 import java.util.regex.Pattern;
 
 /**
@@ -25,7 +23,7 @@ import java.util.regex.Pattern;
  * @description 工具注册和执行器
  * @since 2026/12/7
  */
-public class ToolExecutor {
+public class ToolExecutor implements AutoCloseable{
 
     private static final Logger log = LoggerFactory.getLogger(ToolExecutor.class);
 
@@ -35,6 +33,22 @@ public class ToolExecutor {
     /** 客户编号最大长度 */
     private static final int MAX_CUSTOMER_ID_LENGTH = 32;
 
+    /**
+     * 默认工具执行超时时间，单位：毫秒。
+     */
+    private static final long DEFAULT_TOOL_TIMEOUT_MILLIS = 3000;
+
+    /**
+     * 当前工具执行超时时间。
+     */
+    private final long toolTimeoutMillis;
+
+    /**
+     * 工具执行线程池，最多允许 4 个工具任务并发执行。
+     */
+    private final ExecutorService toolExecutorService =
+            Executors.newFixedThreadPool(4);
+
     /** 当前学习项目使用的客户编号格式 */
     private static final Pattern CUSTOMER_ID_PATTERN =
             Pattern.compile("^[a-zA-Z0-9_-]{1,32}$");
@@ -42,10 +56,32 @@ public class ToolExecutor {
     private final CreditTool creditTool;
     private final ObjectMapper objectMapper = new ObjectMapper();
 
+    /**
+     * 创建工具执行器，使用默认超时时间。
+     *
+     * @param creditTool 授信查询工具
+     */
     public ToolExecutor(CreditTool creditTool) {
+        this(creditTool, DEFAULT_TOOL_TIMEOUT_MILLIS);
+    }
+
+    /**
+     * 创建工具执行器，允许自定义超时时间。
+     *
+     * @param creditTool 授信查询工具
+     * @param toolTimeoutMillis 工具执行超时时间，单位：毫秒
+     */
+    public ToolExecutor(CreditTool creditTool, long toolTimeoutMillis) {
+
         this.creditTool = Objects.requireNonNull(
                 creditTool, "creditTool 不能为空"
         );
+
+        if (toolTimeoutMillis <= 0) {
+            throw new IllegalArgumentException("工具执行超时时间必须大于 0");
+        }
+
+        this.toolTimeoutMillis = toolTimeoutMillis;
     }
 
     /**
@@ -123,7 +159,7 @@ public class ToolExecutor {
         } catch (JsonProcessingException e) {
             log.warn("工具参数 JSON 格式不正确，toolName={}",
                     toolCall.getName());
-            throw new IllegalArgumentException("工具参数格式不正确");
+            throw new IllegalArgumentException("工具参数格式不正确", e);
         }
 
         // 6. 校验 JSON 根节点必须是对象
@@ -181,11 +217,62 @@ public class ToolExecutor {
             throw new IllegalArgumentException("customerId 格式不正确");
         }
 
-        // 13. 参数校验通过，执行实际业务方法
-        String result = creditTool.queryCredit(customerId, userContext);
+        // 13. 参数校验通过，提交工具任务到线程池
+        Future<String> future = toolExecutorService.submit(
+                () -> creditTool.queryCredit(customerId, userContext)
+        );
 
-        log.info("工具执行成功，toolName={}", toolCall.getName());
+        try {
+            // 最多等待 3 秒获取工具执行结果
+            String result = future.get(toolTimeoutMillis, TimeUnit.MILLISECONDS);
 
-        return result;
+            log.info("工具执行成功，toolName={}", toolCall.getName());
+
+            return result;
+
+        } catch (TimeoutException e) {
+
+            // 超时后尝试中断正在执行的任务
+            future.cancel(true);
+
+            log.warn("工具执行超时，toolName={}", toolCall.getName());
+
+            throw new ToolExecutionTimeoutException(
+                    "工具执行超时：" + toolCall.getName(), e
+            );
+
+        } catch (InterruptedException e) {
+
+            // 恢复当前线程的中断状态
+            Thread.currentThread().interrupt();
+
+            future.cancel(true);
+
+            throw new IllegalStateException("等待工具执行结果时线程被中断", e);
+
+        } catch (ExecutionException e) {
+
+            // 获取工具任务真正抛出的异常
+            Throwable cause = e.getCause();
+
+            // 保留原有运行时异常类型，例如 SecurityException
+            if (cause instanceof RuntimeException) {
+                throw (RuntimeException) cause;
+            }
+
+            // 保留 Error 类型
+            if (cause instanceof Error) {
+                throw (Error) cause;
+            }
+
+            throw new IllegalStateException("工具执行发生异常", cause);
+        }
+    }
+    /**
+     * 关闭工具执行线程池，释放线程资源。
+     */
+    @Override
+    public void close() {
+        toolExecutorService.shutdownNow();
     }
 }

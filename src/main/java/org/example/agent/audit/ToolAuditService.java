@@ -54,11 +54,19 @@ public class ToolAuditService {
      * @return 当前用户的审计记录
      */
     public List<ToolAuditRecord> getByUserId(String userId) {
+
+        // 不允许使用 null 查询匿名审计记录。
+        if (userId == null) {
+            throw new IllegalArgumentException("用户 ID 不能为空");
+        }
+
         synchronized (records) {
             List<ToolAuditRecord> result = new ArrayList<>();
 
             for (ToolAuditRecord record : records) {
-                if (record.getUserId().equals(userId)) {
+
+                // 由非空的 userId 调用 equals，避免空指针异常。
+                if (userId.equals(record.getUserId())) {
                     result.add(record);
                 }
             }
