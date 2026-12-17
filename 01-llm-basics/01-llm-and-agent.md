@@ -212,9 +212,26 @@ Agent 执行工具或调用模型时都需要考虑异常：
 - 使用 ConversationService 创建和重置会话。
 - 使用 getRecentMessages 获取最近 N 轮消息。
 - 实现 SummaryMemory 摘要保存和读取。
-- 使用 RecordingModelClient 验证摘要是否进入模型请求。
+- 曾使用 RecordingModelClient 验证摘要是否进入模型请求（历史测试，测试代码已删除）。
 
-### 10.2 尚未完成
+### 10.2 当前测试工程情况
+
+当前测试工程已清理，之前用于验证各个功能的专项测试类已删除，目前只保留 `AgentTest`。
+
+当前保留的测试方法：
+
+```java
+@Test
+public void testNormalMessage() {
+    log.info(agent.run("请介绍一下 Java AI Agent"));
+}
+```
+
+该测试用于验证 Spring 容器能够注入 Agent，并完成一次普通消息的模型调用。它属于集成/冒烟测试，不覆盖重试、Memory、摘要、工具调用等专项场景。
+
+此前通过的专项测试仍可作为历史学习和验证记录，但由于测试代码已经删除，目前不能直接通过测试工程重新运行这些用例。
+
+### 10.3 尚未完成
 
 - 自动生成摘要。
 - 摘要成功后的历史消息自动裁剪。
