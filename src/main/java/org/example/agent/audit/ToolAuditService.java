@@ -1,6 +1,7 @@
 package org.example.agent.audit;
 
 import org.example.agent.model.ToolAuditRecord;
+import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -14,14 +15,14 @@ import java.util.List;
  * @description 工具执行审计服务
  * @since 2026/12/7
  */
+@Component
 public class ToolAuditService {
 
     /**
      * 暂时使用内存集合模拟审计记录存储。
      * 使用 synchronizedList 保证基本的并发安全。
      */
-    private final List<ToolAuditRecord> records =
-            Collections.synchronizedList(new ArrayList<>());
+    private final List<ToolAuditRecord> records = Collections.synchronizedList(new ArrayList<>());
 
     /**
      * 保存一条工具执行审计记录。

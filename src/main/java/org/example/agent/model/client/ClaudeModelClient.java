@@ -9,6 +9,7 @@ import com.anthropic.models.messages.TextBlock;
 import org.example.agent.model.ModelClient;
 import org.example.agent.model.ModelRequest;
 import org.example.agent.model.ModelResponse;
+import org.springframework.stereotype.Service;
 
 import java.util.List;
 import java.util.stream.Collectors;
@@ -21,6 +22,7 @@ import java.util.stream.Collectors;
  * @description Claude 原生模型客户端
  * @since 2026/12/7
  */
+@Service
 public class ClaudeModelClient implements ModelClient {
 
     private final AnthropicClient client;

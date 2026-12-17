@@ -2,6 +2,7 @@
 package org.example.agent.memory;
 
 import org.example.agent.model.ModelMessage;
+import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -15,6 +16,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * @description 对话记忆管理类，负责保存和读取不同用户、不同会话的聊天记录
  * @since 2026/12/7
  */
+@Component
 public class ChatMemory {
 
     /**
@@ -22,8 +24,7 @@ public class ChatMemory {
      * 第二层 Key：会话 ID
      * Value：当前会话的聊天记录
      */
-    private final ConcurrentHashMap<String,
-            ConcurrentHashMap<String, List<ModelMessage>>> memory =
+    private final ConcurrentHashMap<String, ConcurrentHashMap<String, List<ModelMessage>>> memory =
             new ConcurrentHashMap<>();
 
     /**
@@ -40,7 +41,7 @@ public class ChatMemory {
     /**
      * 获取指定用户、指定会话的历史消息。
      *
-     * @param userId 用户 ID
+     * @param userId         用户 ID
      * @param conversationId 会话 ID
      * @return 历史消息副本
      */
@@ -70,9 +71,9 @@ public class ChatMemory {
     /**
      * 获取指定用户、指定会话最近 N 个完整轮次，以及未完成的轮次。
      *
-     * @param userId 用户 ID
+     * @param userId         用户 ID
      * @param conversationId 会话 ID
-     * @param maxRounds 最大保留轮数
+     * @param maxRounds      最大保留轮数
      * @return 最近轮次的消息副本
      */
     public List<ModelMessage> getRecentMessages(
@@ -131,12 +132,12 @@ public class ChatMemory {
 
     /**
      * 获取指定会话中需要生成摘要的完整旧消息。
-     *
+     * <p>
      * 只返回历史开头连续的完整轮次，遇到未完成轮次立即停止。
      *
-     * @param userId 用户 ID
+     * @param userId         用户 ID
      * @param conversationId 会话 ID
-     * @param maxRounds 最近需要保留的轮数
+     * @param maxRounds      最近需要保留的轮数
      * @return 需要生成摘要的旧消息
      */
     public List<ModelMessage> getOldMessages(
@@ -199,7 +200,7 @@ public class ChatMemory {
 
     /**
      * 将历史消息按照完整 Agent 对话轮次进行分组。
-     *
+     * <p>
      * User 消息开始一轮对话。
      * Assistant 带 ToolCall 时，当前轮次继续。
      * Tool 消息不结束轮次。
@@ -287,9 +288,9 @@ public class ChatMemory {
     /**
      * 保存本轮新增消息到指定会话。
      *
-     * @param userId 用户 ID
+     * @param userId         用户 ID
      * @param conversationId 会话 ID
-     * @param newMessages 本轮新增消息
+     * @param newMessages    本轮新增消息
      */
     public void appendMessages(
             String userId,
@@ -315,9 +316,9 @@ public class ChatMemory {
     /**
      * 保存指定用户、指定会话的完整聊天记录。
      *
-     * @param userId 用户 ID
+     * @param userId         用户 ID
      * @param conversationId 会话 ID
-     * @param messages 完整聊天记录
+     * @param messages       完整聊天记录
      */
     public void saveMessages(
             String userId,
@@ -344,7 +345,7 @@ public class ChatMemory {
     /**
      * 清除指定用户、指定会话的聊天记录。
      *
-     * @param userId 用户 ID
+     * @param userId         用户 ID
      * @param conversationId 会话 ID
      */
     public void clear(String userId, String conversationId) {

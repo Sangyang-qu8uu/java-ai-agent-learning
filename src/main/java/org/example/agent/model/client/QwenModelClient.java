@@ -2,6 +2,7 @@ package org.example.agent.model.client;
 
 import com.openai.client.OpenAIClient;
 import com.openai.client.okhttp.OpenAIOkHttpClient;
+import org.springframework.stereotype.Service;
 
 /**
  * Copyright (c) 2025 Your Company, Inc. All rights reserved.
@@ -11,6 +12,7 @@ import com.openai.client.okhttp.OpenAIOkHttpClient;
  * @description Qwen 模型客户端
  * @since 2026/12/7
  */
+@Service
 public class QwenModelClient extends OpenAICompatibleModelClient {
 
     public QwenModelClient() {

@@ -1,5 +1,7 @@
 package org.example.agent.memory;
 
+import org.springframework.stereotype.Component;
+
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -10,6 +12,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * @description 对话摘要记忆管理类，负责保存和读取不同用户、不同会话的摘要
  * @since 2026/12/7
  */
+@Component
 public class SummaryMemory {
 
     /**
