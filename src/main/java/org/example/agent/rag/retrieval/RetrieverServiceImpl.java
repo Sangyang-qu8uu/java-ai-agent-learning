@@ -22,12 +22,13 @@ import java.util.Objects;
  * @since 2026/12/16
  */
 @Service
+@Slf4j
 public class RetrieverServiceImpl implements RetrieverService {
 
     /**
      * Embedding文本向量化查询
      */
-    @Resource
+    @Resource(name = "qwenEmbeddingModelServiceImpl")
     private EmbeddingModelService embeddingModelService;
 
     /**
@@ -37,9 +38,9 @@ public class RetrieverServiceImpl implements RetrieverService {
     private VectorStoreService vectorStoreService;
 
     /**
-     * 不传则，默认取前3条
+     * 不传则，默认取前5条
      */
-    private static final int DEFAULT_TOP_K = 3;
+    private static final int DEFAULT_TOP_K = 5;
 
 
     /**
@@ -51,16 +52,16 @@ public class RetrieverServiceImpl implements RetrieverService {
     @Override
     public List<RetrievalResult> retrieve(RetrievalRequest request) {
 
-        // 1. 将用户问题转换成向量
+        // 将用户问题转换成向量
         float[] queryVector = embeddingModelService.embed(request.getQuery());
 
-        // 2. 获取向量存储中的所有记录
+        // 获取向量存储中的所有记录
         List<VectorRecord> records = vectorStoreService.getAll();
 
-        // 3. 保存检索结果
+        // 保存检索结果
         List<RetrievalResult> results = new ArrayList<>();
 
-        // 4. 遍历所有向量记录，计算相似度
+        // 遍历所有向量记录，计算相似度
         for (VectorRecord record : records) {
 
             // 获取 Chunk 对应的向量
@@ -75,19 +76,25 @@ public class RetrieverServiceImpl implements RetrieverService {
             results.add(result);
         }
 
-        // 5. 按照相似度从高到低排序
+        // 按照相似度从高到低排序
         results.sort(Comparator.comparingDouble(RetrievalResult::getScore).reversed());
+        // 获取 Top-K 结果
+        int topK = Objects.isNull(request.getTopK())
+                ? DEFAULT_TOP_K : request.getTopK();
 
-        // 获取 Top-K 参数，如果没有传入则使用默认值
-        int topK = Objects.isNull(request.getTopK()) ?
-                DEFAULT_TOP_K : request.getTopK();
+        List<RetrievalResult> topResults = results.size() > topK
+                ? results.subList(0, topK)
+                : results;
+        // 打印排序后的检索结果，观察每个 Chunk 的相似度
+        for (int i = 0; i < topResults.size(); i++) {
+            RetrievalResult result = topResults.get(i);
 
-        // 只保留相似度最高的 Top-K 条结果
-        if (results.size() > topK) {
-            return results.subList(0, topK);
+            log.info("检索排名：{}，相似度：{}，Chunk内容：{}",
+                    i + 1,
+                    result.getScore(),
+                    result.getChunk().getContent());
         }
-
-        return results;
+        return topResults;
     }
 
 

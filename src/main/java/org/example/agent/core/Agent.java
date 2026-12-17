@@ -669,7 +669,7 @@ public class Agent {
 
         //init AgentContext
         AgentContext agentContext = new AgentContext();
-        agentContext.setModelClient(new DeepSeekModelClient());
+        agentContext.setModelClient(deepSeekModelClient);
         agentContext.setMessage(message);
         agentContext.setMessages(new ArrayList<>());
         // 交给现有 Agent 执行流程

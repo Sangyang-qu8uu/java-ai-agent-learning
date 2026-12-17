@@ -4,6 +4,7 @@ package org.example.agent.rag.embedding;
 import org.example.agent.rag.api.EmbeddingModelService;
 import org.springframework.stereotype.Service;
 
+import java.util.List;
 import java.util.Random;
 
 /**
@@ -14,7 +15,7 @@ import java.util.Random;
  * @description 简单模拟文本向量化模型
  * @since 2026/12/15
  */
-@Service
+@Service("simpleEmbeddingModel")
 public class EmbeddingModelServiceImpl implements EmbeddingModelService {
 
     /**
@@ -43,5 +44,10 @@ public class EmbeddingModelServiceImpl implements EmbeddingModelService {
         }
 
         return vector;
+    }
+
+    @Override
+    public List<float[]> embed(List<String> texts) {
+        return List.of();
     }
 }

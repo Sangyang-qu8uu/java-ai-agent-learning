@@ -16,7 +16,7 @@ import org.springframework.stereotype.Service;
 public class QwenModelClient extends OpenAICompatibleModelClient {
 
     public QwenModelClient() {
-        super(createClient(), "qwen-plus");
+        super(createClient(), "qwen4-max");
     }
 
     /**
