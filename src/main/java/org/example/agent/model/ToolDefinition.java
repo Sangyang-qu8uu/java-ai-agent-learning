@@ -1,5 +1,10 @@
 package org.example.agent.model;
 
+import lombok.AllArgsConstructor;
+import lombok.Getter;
+import lombok.NoArgsConstructor;
+import lombok.Setter;
+
 import java.util.Map;
 
 /**
@@ -10,43 +15,12 @@ import java.util.Map;
  * @description 统一工具定义
  * @since 2026/12/7
  */
+@AllArgsConstructor
+@NoArgsConstructor
+@Getter
+@Setter
 public class ToolDefinition {
-
     private String name;
     private String description;
     private Map<String, Object> parameters;
-
-    public ToolDefinition() {
-    }
-
-    public ToolDefinition(String name, String description,
-                          Map<String, Object> parameters) {
-        this.name = name;
-        this.description = description;
-        this.parameters = parameters;
-    }
-
-    public String getName() {
-        return name;
-    }
-
-    public String getDescription() {
-        return description;
-    }
-
-    public Map<String, Object> getParameters() {
-        return parameters;
-    }
-
-    public void setName(String name) {
-        this.name = name;
-    }
-
-    public void setDescription(String description) {
-        this.description = description;
-    }
-
-    public void setParameters(Map<String, Object> parameters) {
-        this.parameters = parameters;
-    }
 }

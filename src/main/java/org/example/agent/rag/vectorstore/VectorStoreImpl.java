@@ -1,6 +1,6 @@
 package org.example.agent.rag.vectorstore;
 
-import org.example.agent.rag.api.VectorStoreService;
+import org.example.agent.api.VectorStoreService;
 import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;

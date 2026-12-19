@@ -10,10 +10,10 @@ import org.example.agent.memory.ChatMemory;
 import org.example.agent.memory.SummaryMemory;
 import org.example.agent.model.*;
 import org.example.agent.model.client.DeepSeekModelClient;
-import org.example.agent.rag.api.RetrieverService;
+import org.example.agent.api.RetrieverService;
 import org.example.agent.rag.retrieval.RetrievalRequest;
 import org.example.agent.rag.retrieval.RetrievalResult;
-import org.example.agent.tool.MessageUtils;
+import org.example.agent.utils.MessageUtils;
 import org.example.agent.tool.ToolExecutor;
 import org.springframework.stereotype.Component;
 

@@ -2,9 +2,9 @@ package org.example.agent.rag.retrieval;
 
 import jakarta.annotation.Resource;
 import lombok.extern.slf4j.Slf4j;
-import org.example.agent.rag.api.EmbeddingModelService;
-import org.example.agent.rag.api.RetrieverService;
-import org.example.agent.rag.api.VectorStoreService;
+import org.example.agent.api.EmbeddingModelService;
+import org.example.agent.api.RetrieverService;
+import org.example.agent.api.VectorStoreService;
 import org.example.agent.rag.vectorstore.VectorRecord;
 import org.springframework.stereotype.Service;
 

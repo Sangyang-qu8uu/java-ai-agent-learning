@@ -6,7 +6,7 @@ import com.openai.client.okhttp.OpenAIOkHttpClient;
 import com.openai.models.embeddings.EmbeddingCreateParams;
 import com.openai.models.embeddings.EmbeddingModel;
 import jakarta.annotation.Resource;
-import org.example.agent.rag.api.EmbeddingModelService;
+import org.example.agent.api.EmbeddingModelService;
 import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;

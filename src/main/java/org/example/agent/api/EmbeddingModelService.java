@@ -1,5 +1,5 @@
 
-package org.example.agent.rag.api;
+package org.example.agent.api;
 
 import java.util.List;
 

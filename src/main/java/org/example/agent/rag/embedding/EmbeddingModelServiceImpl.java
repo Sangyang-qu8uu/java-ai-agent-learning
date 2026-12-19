@@ -1,7 +1,7 @@
 
 package org.example.agent.rag.embedding;
 
-import org.example.agent.rag.api.EmbeddingModelService;
+import org.example.agent.api.EmbeddingModelService;
 import org.springframework.stereotype.Service;
 
 import java.util.List;

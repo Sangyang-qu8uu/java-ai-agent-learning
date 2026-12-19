@@ -1,4 +1,4 @@
-package org.example.agent.rag.api;
+package org.example.agent.api;
 
 import org.example.agent.rag.retrieval.RetrievalRequest;
 import org.example.agent.rag.retrieval.RetrievalResult;

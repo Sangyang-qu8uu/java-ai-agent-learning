@@ -1,4 +1,4 @@
-package org.example.agent.tool;
+package org.example.agent.utils;
 
 /**
  * Copyright (c) 2025 Your Company, Inc. All rights reserved.
