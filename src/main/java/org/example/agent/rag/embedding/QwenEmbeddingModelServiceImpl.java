@@ -6,6 +6,7 @@ import com.openai.client.okhttp.OpenAIOkHttpClient;
 import com.openai.models.embeddings.EmbeddingCreateParams;
 import com.openai.models.embeddings.EmbeddingModel;
 import jakarta.annotation.Resource;
+import lombok.extern.slf4j.Slf4j;
 import org.example.agent.api.EmbeddingModelService;
 import org.springframework.stereotype.Service;
 
@@ -25,6 +26,7 @@ import java.util.concurrent.Future;
  * @since 2026/12/17
  */
 @Service
+@Slf4j
 public class QwenEmbeddingModelServiceImpl implements EmbeddingModelService {
 
     /** Qwen Embedding 模型名称 */
@@ -80,12 +82,18 @@ public class QwenEmbeddingModelServiceImpl implements EmbeddingModelService {
                 .encodingFormat(EmbeddingCreateParams.EncodingFormat.FLOAT)
                 .build();
 
-        var response = client.embeddings().create(params);
 
-        // 获取模型返回的向量
-        var embedding = response.data().get(0).embedding();
-
-        return convertToFloatArray(embedding);
+        com.openai.models.embeddings.CreateEmbeddingResponse response=null;
+        List<Float> embedding=null;
+        try {
+            response = client.embeddings().create(params);
+            // 获取模型返回的向量
+            embedding = response.data().get(0).embedding();
+            return convertToFloatArray(embedding);
+        } catch (Exception e) {
+            log.error("Qwen Embedding API 调用失败", e);
+            throw e;
+        }
     }
 
     /**

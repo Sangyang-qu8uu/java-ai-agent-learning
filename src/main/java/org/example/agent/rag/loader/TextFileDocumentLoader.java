@@ -55,4 +55,33 @@ public class TextFileDocumentLoader {
             throw new RuntimeException("读取资源文件失败：" + resourcePath, e);
         }
     }
+
+    /**
+     * 从 MySQL 读取的文件字节内容加载文档。
+     *
+     * @param fileContent 文件字节内容
+     * @param fileName    文件名称
+     * @return RAG 文档对象
+     */
+    public static Document load(byte[] fileContent, String fileName) {
+
+        if (fileContent == null || fileContent.length == 0) {
+            throw new IllegalArgumentException("文件内容不能为空");
+        }
+
+        if (fileName == null || fileName.isBlank()) {
+            throw new IllegalArgumentException("文件名称不能为空");
+        }
+
+        // 将 TXT 文件的字节内容转换为 UTF-8 字符串
+        String content = new String(fileContent, StandardCharsets.UTF_8);
+
+        // 构建文档元数据
+        Map<String, Object> metadata = Map.of(
+                "source", fileName,
+                "type", "txt"
+        );
+
+        return new Document(fileName, content, metadata);
+    }
 }

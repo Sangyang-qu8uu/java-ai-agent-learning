@@ -6,17 +6,17 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.annotation.Resource;
 import lombok.extern.slf4j.Slf4j;
+import org.example.agent.api.ToolService;
 import org.example.agent.model.ToolCall;
 import org.example.agent.model.ToolDefinition;
 import org.example.agent.model.UserContext;
 import org.springframework.stereotype.Component;
 
-import java.util.Collections;
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Future;
-import java.util.concurrent.TimeUnit;
+import java.util.concurrent.*;
 
 /**
  * Copyright (c) 2025 Your Company, Inc. All rights reserved.
@@ -31,72 +31,164 @@ import java.util.concurrent.TimeUnit;
 public class ToolExecutor {
 
     @Resource
-    public CreditTool creditTool;
-
-    @Resource
     private ExecutorService toolExecutorService;
 
     /**
-     * 获取当前注册的工具定义。
+     * 工具注册表。
+     *
+     * Key：工具名称。
+     * Value：工具具体实现。
+     *
+     * 例如：
+     * queryCredit -> CreditTool
+     * knowledgeSearch -> KnowledgeSearchTool
+     */
+    private final Map<String, ToolService> toolServiceMap = new HashMap<>();
+
+    /**
+     * JSON 序列化和反序列化工具。
+     */
+    private final ObjectMapper objectMapper = new ObjectMapper();
+
+    /**
+     * 构造方法。
+     *
+     * Spring 会自动注入所有实现 ToolService 接口的 Bean，
+     * 从而实现工具的自动发现和注册。
+     *
+     * @param toolServices 所有工具实现
+     */
+    public ToolExecutor(List<ToolService> toolServices) {
+
+        // 遍历 Spring 注入的所有工具
+        for (ToolService toolService : toolServices) {
+
+            // 获取当前工具定义
+            ToolDefinition definition = toolService.getDefinition();
+
+            if (definition == null || definition.getName() == null
+                    || definition.getName().isBlank()) {
+                throw new IllegalStateException("工具定义不能为空，且工具名称不能为空");
+            }
+
+            // 获取工具名称
+            String toolName = definition.getName();
+
+            // 检查工具名称是否重复
+            if (toolServiceMap.containsKey(toolName)) {
+                throw new IllegalStateException("存在重复的工具名称：" + toolName);
+            }
+
+            // 将工具名称和具体实现建立映射关系
+            toolServiceMap.put(toolName, toolService);
+
+            log.info("工具注册成功，toolName={}", toolName);
+        }
+    }
+
+
+    /**
+     * 获取当前注册的所有工具定义。
+     *
+     * 将所有工具的定义统一收集起来，提供给 LLM Function Calling 使用。
      *
      * @return 工具定义列表
      */
     public List<ToolDefinition> getToolDefinitions() {
 
-        Map<String, Object> customerIdProperty = Map.of(
-                "type", "string",
-                "description", "需要查询授信额度的客户编号"
-        );
+        List<ToolDefinition> definitions = new ArrayList<>();
 
-        Map<String, Object> parameters = Map.of(
-                "type", "object",
-                "properties", Map.of(
-                        "customerId", customerIdProperty
-                ),
-                "required", List.of("customerId"),
-                "additionalProperties", false
-        );
+        // 遍历所有已注册工具
+        for (ToolService toolService : toolServiceMap.values()) {
 
-        return Collections.singletonList(
-                new ToolDefinition(
-                        "queryCredit",
-                        "根据客户编号查询客户的授信额度",
-                        parameters
-                )
-        );
+            // 获取每个工具自己的定义
+            definitions.add(toolService.getDefinition());
+        }
+
+        return definitions;
     }
 
     /**
-     * 根据模型返回的工具调用执行 Java 方法，并传递当前用户上下文。
+     * 根据模型返回的工具调用执行对应的工具。
      *
      * @param toolCall    模型生成的工具调用
      * @param userContext 当前登录用户上下文
      * @return 工具执行结果
      */
     public String execute(ToolCall toolCall, UserContext userContext) {
+
+        // 校验工具调用对象
+        if (toolCall == null) {
+            throw new IllegalArgumentException("工具调用对象不能为空");
+        }
+
+        // 获取模型指定的工具名称
+        String toolName = toolCall.getName();
+
+        if (toolName == null || toolName.isBlank()) {
+            throw new IllegalArgumentException("工具名称不能为空");
+        }
+
+        // 根据工具名称查找具体的工具实现
+        ToolService toolService = toolServiceMap.get(toolName);
+
+        if (toolService == null) {
+            throw new IllegalArgumentException("未注册的工具：" + toolName);
+        }
+
+        // 获取模型生成的参数 JSON
         String argumentsJson = toolCall.getArgumentsJson();
-        final ObjectMapper objectMapper = new ObjectMapper();
-        JsonNode arguments = null;
+
+        final JsonNode arguments;
+
         try {
+            // 将 JSON 字符串解析为 JsonNode
             arguments = objectMapper.readTree(argumentsJson);
         } catch (JsonProcessingException e) {
-            log.info("工具解析失败：", e);
+            throw new IllegalArgumentException("工具参数 JSON 解析失败", e);
         }
-        JsonNode customerIdNode = arguments.get("customerId");
-        // 10. 获取客户编号并去除首尾空格
-        String customerId = customerIdNode.asText().trim();
-        // 13. 参数校验通过，提交工具任务到线程池
+
+        // 校验工具参数必须是 JSON 对象
+        if (arguments == null || !arguments.isObject()) {
+            throw new IllegalArgumentException("工具参数必须是 JSON 对象");
+        }
+
+        // 提交工具执行任务到线程池
         Future<String> future = toolExecutorService.submit(
-                () -> creditTool.queryCredit(customerId, userContext)
+                () -> toolService.execute(arguments, userContext)
         );
 
         try {
             // 最多等待 3 秒获取工具执行结果
             String result = future.get(3000, TimeUnit.MILLISECONDS);
-            log.info("工具执行成功，toolName={}", toolCall.getName());
+
+            log.info("工具执行成功，toolName={}", toolName);
+
             return result;
-        } catch (Exception e) {
-            throw new IllegalStateException("工具执行发生异常", e);
+
+        } catch (TimeoutException e) {
+
+            // 工具执行超时，尝试取消任务
+            future.cancel(true);
+
+            throw new IllegalStateException("工具执行超时，toolName=" + toolName, e);
+
+        } catch (InterruptedException e) {
+
+            // 恢复线程中断状态
+            Thread.currentThread().interrupt();
+
+            future.cancel(true);
+
+            throw new IllegalStateException("工具执行被中断，toolName=" + toolName, e);
+
+        } catch (ExecutionException e) {
+
+            // 获取工具内部实际抛出的异常
+            throw new IllegalStateException(
+                    "工具执行发生异常，toolName=" + toolName,
+                    e.getCause()
+            );
         }
     }
 }

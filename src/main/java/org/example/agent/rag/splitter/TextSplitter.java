@@ -11,7 +11,6 @@ import org.example.agent.rag.document.Document;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.UUID;
 
 /**
  * Copyright (c) 2025 Your Company, Inc. All rights reserved.
@@ -175,7 +174,7 @@ public class TextSplitter {
      */
     private Chunk createChunk(Document document, String content) {
         return new Chunk(
-                UUID.randomUUID().toString(),
+                null,
                 document.getId(),
                 content,
                 document.getMetadata()
